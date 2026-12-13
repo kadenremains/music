@@ -188,7 +188,7 @@ body::before {
   width: min(220px, 60vw);
   height: min(220px, 60vw);
   object-fit: cover;
-  border: 1px solid var(--border);
+  display: block;
   box-shadow: 0 4px 24px rgba(0,0,0,0.85);
 }
 
@@ -618,10 +618,21 @@ body::before {
     thumb.style.left = pct;
   }
 
-  audio.addEventListener('timeupdate', function () {
-    if (audio.duration && !dragging) {
+  // timeupdate only fires ~4x a second, which makes the bar step.
+  // While playing, redraw every animation frame instead.
+  var raf = null;
+  function frame() {
+    if (!dragging && audio.duration) {
       setBarUI(audio.currentTime / audio.duration);
     }
+    raf = audio.paused ? null : requestAnimationFrame(frame);
+  }
+  function startLoop() { if (raf === null) { raf = requestAnimationFrame(frame); } }
+
+  audio.addEventListener('play', startLoop);
+  audio.addEventListener('playing', startLoop);
+  audio.addEventListener('seeked', function () {
+    if (!dragging && audio.duration) { setBarUI(audio.currentTime / audio.duration); }
   });
 
   audio.addEventListener('ended', function () {
@@ -629,30 +640,44 @@ body::before {
   });
 
   function ratioFromEvent(e) {
-    var clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    var pt = e.touches && e.touches.length ? e.touches[0]
+           : e.changedTouches && e.changedTouches.length ? e.changedTouches[0] : e;
     var rect = bar.getBoundingClientRect();
-    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    return Math.min(1, Math.max(0, (pt.clientX - rect.left) / rect.width));
   }
+
+  // while dragging, only move the bar; seek the audio once on release
+  // so it doesn't stutter from dozens of seeks per second
+  var dragRatio = 0;
 
   function onPointerDown(e) {
     dragging = true;
     bar.classList.add('scrubbing');
-    var ratio = ratioFromEvent(e);
-    setBarUI(ratio);
-    if (audio.duration) { audio.currentTime = ratio * audio.duration; }
+    dragRatio = ratioFromEvent(e);
+    setBarUI(dragRatio);
     e.preventDefault();
   }
 
   function onPointerMove(e) {
     if (!dragging) { return; }
-    var ratio = ratioFromEvent(e);
-    setBarUI(ratio);
-    if (audio.duration) { audio.currentTime = ratio * audio.duration; }
+    dragRatio = ratioFromEvent(e);
+    setBarUI(dragRatio);
+    if (e.cancelable) { e.preventDefault(); }
   }
 
   function onPointerUp() {
+    if (!dragging) { return; }
     dragging = false;
     bar.classList.remove('scrubbing');
+    if (audio.duration) {
+      audio.currentTime = dragRatio * audio.duration;
+    } else {
+      audio.addEventListener('loadedmetadata', function once() {
+        audio.removeEventListener('loadedmetadata', once);
+        audio.currentTime = dragRatio * audio.duration;
+      });
+      audio.load();
+    }
   }
 
   bar.addEventListener('mousedown', onPointerDown);
